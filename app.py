@@ -1,30 +1,38 @@
-"""Face Emotion AI — FastAPI backend with OpenCV face detection and ViT emotion recognition."""
+"""Face Emotion AI — Lightweight FastAPI backend with OpenCV + ONNX Runtime (Vercel-ready)."""
 
 from __future__ import annotations
 
 import io
 import logging
+import os
+import tempfile
 import time
+import urllib.request
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 import cv2
 import numpy as np
-import torch
+import onnxruntime as ort
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps
-from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("face-emotion-ai")
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
-MODEL_ID = "trpakov/vit-face-expression"
+
+MODEL_NAME = "emotion-ferplus-8.onnx"
+MODEL_URL = (
+    "https://github.com/onnx/models/raw/main/validated/vision/"
+    "body_analysis/emotion_ferplus/model/emotion-ferplus-8.onnx"
+)
+MODEL_CACHE_PATH = Path(tempfile.gettempdir()) / MODEL_NAME
 
 EMOTION_LABELS = [
     "Happy",
@@ -36,37 +44,50 @@ EMOTION_LABELS = [
     "Neutral",
 ]
 
-LABEL_NORMALIZATION = {
-    "happy": "Happy",
-    "sad": "Sad",
-    "angry": "Angry",
-    "fear": "Fear",
-    "surprise": "Surprise",
-    "disgust": "Disgust",
-    "neutral": "Neutral",
-}
+# FERPlus 8-class output order
+FERPLUS_CLASSES = [
+    "Neutral",
+    "Happy",
+    "Surprise",
+    "Sad",
+    "Angry",
+    "Disgust",
+    "Fear",
+    "Contempt",
+]
+
+
+def _softmax(logits: np.ndarray) -> np.ndarray:
+    shifted = logits - np.max(logits)
+    exp = np.exp(shifted)
+    return exp / np.sum(exp)
 
 
 class EmotionEngine:
-    """Encapsulates face detection (OpenCV Haar) and emotion classification (ViT)."""
+    """Encapsulates face detection (OpenCV Haar) and emotion classification (ONNX FERPlus)."""
 
     def __init__(self) -> None:
-        self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        self.processor: AutoImageProcessor | None = None
-        self.model: AutoModelForImageClassification | None = None
+        self.device = "cpu"
+        self.session: ort.InferenceSession | None = None
+        self.input_name: str = ""
         cascade_path = cv2.data.haarcascades + "haarcascade_frontalface_default.xml"
         self.face_cascade = cv2.CascadeClassifier(cascade_path)
         self.ready = False
 
     def load(self) -> None:
-        """Load the HuggingFace ViT emotion recognition model."""
-        logger.info("Loading model %s on %s...", MODEL_ID, self.device)
-        self.processor = AutoImageProcessor.from_pretrained(MODEL_ID)
-        self.model = AutoModelForImageClassification.from_pretrained(MODEL_ID)
-        self.model.to(self.device)
-        self.model.eval()
+        """Download (if needed) and load the ONNX emotion recognition model."""
+        if not MODEL_CACHE_PATH.exists():
+            logger.info("Downloading %s to %s...", MODEL_NAME, MODEL_CACHE_PATH)
+            urllib.request.urlretrieve(MODEL_URL, MODEL_CACHE_PATH)
+
+        logger.info("Loading ONNX model %s...", MODEL_CACHE_PATH)
+        self.session = ort.InferenceSession(
+            str(MODEL_CACHE_PATH),
+            providers=["CPUExecutionProvider"],
+        )
+        self.input_name = self.session.get_inputs()[0].name
         self.ready = True
-        logger.info("Model loaded successfully.")
+        logger.info("ONNX model loaded successfully.")
 
     def detect_faces(self, rgb_image: np.ndarray) -> list[tuple[int, int, int, int]]:
         """Detect face bounding boxes (x, y, w, h) in an RGB image."""
@@ -81,32 +102,32 @@ class EmotionEngine:
         )
         if len(faces) == 0:
             return []
-        # Sort largest faces first
-        sorted_faces = sorted(
+        return sorted(
             [(int(x), int(y), int(w), int(h)) for (x, y, w, h) in faces],
             key=lambda b: b[2] * b[3],
             reverse=True,
         )
-        return sorted_faces
 
     def classify_crop(self, crop_pil: Image.Image) -> dict[str, float]:
-        """Run ViT emotion classification on a cropped face PIL image."""
-        if not self.ready or self.processor is None or self.model is None:
+        """Run ONNX FERPlus emotion classification on a cropped face PIL image."""
+        if not self.ready or self.session is None:
             raise RuntimeError("Emotion model is not loaded.")
 
-        inputs = self.processor(images=crop_pil, return_tensors="pt").to(self.device)
-        with torch.no_grad():
-            outputs = self.model(**inputs)
-            probs = torch.nn.functional.softmax(outputs.logits, dim=-1)[0].cpu().tolist()
+        gray = crop_pil.convert("L").resize((64, 64), Image.Resampling.BILINEAR)
+        img_data = np.asarray(gray, dtype=np.float32).reshape(1, 1, 64, 64)
 
-        id2label = self.model.config.id2label
-        scores: dict[str, float] = {label: 0.0 for label in EMOTION_LABELS}
-        for idx, prob in enumerate(probs):
-            raw_label = str(id2label.get(idx, "")).strip().lower()
-            norm_label = LABEL_NORMALIZATION.get(raw_label)
-            if norm_label:
-                scores[norm_label] = round(float(prob) * 100.0, 2)
-        return scores
+        outputs = self.session.run(None, {self.input_name: img_data})
+        probs = _softmax(outputs[0][0])
+
+        raw_scores = {
+            FERPLUS_CLASSES[i]: float(probs[i]) for i in range(len(FERPLUS_CLASSES))
+        }
+        # Map 8-class FERPlus to our 7 canonical emotion categories and re-normalize
+        scores_7 = {label: raw_scores.get(label, 0.0) for label in EMOTION_LABELS}
+        total = sum(scores_7.values()) or 1.0
+        return {
+            label: round((val / total) * 100.0, 2) for label, val in scores_7.items()
+        }
 
     def analyze_image(self, pil_image: Image.Image) -> dict[str, Any]:
         """Detect faces and predict facial expressions for each face."""
@@ -119,8 +140,8 @@ class EmotionEngine:
         results: list[dict[str, Any]] = []
 
         for idx, (x, y, w, h) in enumerate(boxes):
-            pad_x = int(w * 0.12)
-            pad_y = int(h * 0.12)
+            pad_x = int(w * 0.1)
+            pad_y = int(h * 0.1)
             x1 = max(0, x - pad_x)
             y1 = max(0, y - pad_y)
             x2 = min(width, x + w + pad_x)
@@ -172,7 +193,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
 @app.get("/")
@@ -184,7 +206,7 @@ async def serve_index() -> FileResponse:
 async def health() -> dict[str, Any]:
     return {
         "status": "ok" if engine.ready else "loading",
-        "model": MODEL_ID,
+        "model": MODEL_NAME,
         "device": engine.device,
         "emotions": EMOTION_LABELS,
     }
@@ -193,7 +215,7 @@ async def health() -> dict[str, Any]:
 @app.post("/api/analyze")
 async def analyze(file: UploadFile = File(...)) -> dict[str, Any]:
     if not engine.ready:
-        raise HTTPException(status_code=503, detail="Model is still loading.")
+        engine.load()
 
     content = await file.read()
     if not content:
