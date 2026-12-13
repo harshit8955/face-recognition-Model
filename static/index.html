@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0b1020" />
+  <title>Face Emotion AI — Deep Learning Expression Recognition</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">AI</div>
+        <div>
+          <h1>Face Emotion AI</h1>
+          <p class="subtitle">Real-time Deep Learning Facial Expression Recognition</p>
+        </div>
+      </div>
+      <div class="status-pill" id="modelStatus">
+        <span class="dot loading"></span>
+        <span id="modelStatusText">Connecting to AI Engine...</span>
+      </div>
+    </header>
+
+    <main class="main-grid">
+      <!-- Left: Viewport (Upload + Live Camera) -->
+      <section class="card viewport-card">
+        <div class="mode-tabs" role="tablist">
+          <button class="tab-btn active" id="tabUpload" role="tab" aria-selected="true">
+            Upload Image
+          </button>
+          <button class="tab-btn" id="tabCamera" role="tab" aria-selected="false">
+            Live Camera
+          </button>
+        </div>
+
+        <!-- Upload Mode -->
+        <div id="uploadPanel" class="panel active">
+          <div class="dropzone" id="dropzone">
+            <input type="file" id="fileInput" accept="image/*" hidden />
+            <div class="dropzone-content" id="dropzonePrompt">
+              <div class="upload-icon">📷</div>
+              <h3>Drop an image here or tap to browse</h3>
+              <p>Supports JPG, PNG, WebP — works on Desktop, Android &amp; iPhone</p>
+              <button type="button" class="btn primary" id="browseBtn">Choose Image</button>
+            </div>
+            <div class="canvas-wrapper hidden" id="imagePreviewWrapper">
+              <canvas id="imageCanvas"></canvas>
+            </div>
+          </div>
+          <div class="action-bar">
+            <button type="button" class="btn secondary" id="changeImageBtn" disabled>
+              New Image
+            </button>
+            <button type="button" class="btn primary" id="analyzeImageBtn" disabled>
+              Analyze Expression
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Camera Mode -->
+        <div id="cameraPanel" class="panel">
+          <div class="camera-stage">
+            <video id="cameraVideo" autoplay playsinline muted></video>
+            <canvas id="cameraOverlay"></canvas>
+            <div class="camera-placeholder" id="cameraPlaceholder">
+              <div class="upload-icon">🎥</div>
+              <h3>Live Camera Ready</h3>
+              <p>Tap Start Camera to detect facial expressions in real time</p>
+            </div>
+          </div>
+          <div class="action-bar camera-controls">
+            <button type="button" class="btn primary" id="startCameraBtn">Start Camera</button>
+            <button type="button" class="btn danger hidden" id="stopCameraBtn">Stop Camera</button>
+            <button type="button" class="btn secondary" id="flipCameraBtn" disabled>
+              Flip Camera
+            </button>
+            <button type="button" class="btn secondary" id="snapshotBtn" disabled>
+              Snapshot
+            </button>
+          </div>
+        </div>
+
+        <div class="meta-strip">
+          <span>Faces: <strong id="facesCount">0</strong></span>
+          <span>Inference: <strong id="inferenceTime">—</strong></span>
+          <span>Device: <strong id="deviceType">—</strong></span>
+        </div>
+      </section>
+
+      <!-- Right: Analytics & Emotion Breakdown -->
+      <section class="card analytics-card">
+        <div class="dominant-banner" id="dominantBanner">
+          <div class="dominant-emoji" id="dominantEmoji">😐</div>
+          <div class="dominant-info">
+            <span class="label">Dominant Expression</span>
+            <h2 id="dominantLabel">Waiting for input</h2>
+            <span class="confidence" id="dominantConfidence">Upload an image or start camera</span>
+          </div>
+        </div>
+
+        <div class="section-header">
+          <h3>Emotion Probabilities</h3>
+          <span class="face-badge" id="activeFaceBadge">Face #1</span>
+        </div>
+
+        <div class="bars-container" id="emotionBars">
+          <!-- Populated by JS -->
+        </div>
+
+        <div class="section-header" style="margin-top: 1.25rem;">
+          <h3>Detected Faces</h3>
+        </div>
+        <div class="faces-list" id="facesList">
+          <p class="empty-note">No faces detected yet.</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Face Emotion AI • 7-Class ViT Deep Learning Model • Desktop &amp; Mobile Ready</span>
+    </footer>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
