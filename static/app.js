@@ -15,6 +15,8 @@ const el = {
   modelStatusText: document.getElementById("modelStatusText"),
   tabUpload: document.getElementById("tabUpload"),
   tabCamera: document.getElementById("tabCamera"),
+  modeEmotion: document.getElementById("modeEmotion"),
+  modeAnimal: document.getElementById("modeAnimal"),
   uploadPanel: document.getElementById("uploadPanel"),
   cameraPanel: document.getElementById("cameraPanel"),
   dropzone: document.getElementById("dropzone"),
@@ -47,6 +49,7 @@ let currentFile = null;
 let loadedImage = null;
 let lastResult = null;
 let selectedFaceIndex = 0;
+let analysisType = "emotion"; // "emotion" | "animal"
 
 let cameraStream = null;
 let facingMode = "user";
@@ -102,6 +105,31 @@ function switchTab(mode) {
 
 el.tabUpload.addEventListener("click", () => switchTab("upload"));
 el.tabCamera.addEventListener("click", () => switchTab("camera"));
+
+function switchAnalysisType(type) {
+  analysisType = type;
+  const isEmotion = type === "emotion";
+  el.modeEmotion.classList.toggle("active", isEmotion);
+  el.modeAnimal.classList.toggle("active", !isEmotion);
+  if (isEmotion) {
+    initBars();
+    el.dominantEmoji.textContent = "😐";
+    el.dominantLabel.textContent = "Waiting for input";
+  } else {
+    el.emotionBars.innerHTML = `<p class="empty-note">Upload an animal photo or use Live Camera to identify.</p>`;
+    el.dominantEmoji.textContent = "🐾";
+    el.dominantLabel.textContent = "Animal Identity Mode";
+    el.activeFaceBadge.textContent = "Top 5";
+    el.facesList.innerHTML = `<p class="empty-note">Animal species classification active.</p>`;
+  }
+  el.dominantConfidence.textContent = "Upload an image or start camera";
+  if (currentFile && el.uploadPanel.classList.contains("active")) {
+    analyzeUploadedImage();
+  }
+}
+
+el.modeEmotion.addEventListener("click", () => switchAnalysisType("emotion"));
+el.modeAnimal.addEventListener("click", () => switchAnalysisType("animal"));
 
 el.browseBtn.addEventListener("click", () => el.fileInput.click());
 el.changeImageBtn.addEventListener("click", () => el.fileInput.click());
@@ -184,13 +212,19 @@ async function analyzeUploadedImage() {
   try {
     const formData = new FormData();
     formData.append("file", currentFile);
-    const res = await fetch("/api/analyze", { method: "POST", body: formData });
+    const endpoint = analysisType === "animal" ? "/api/analyze-animal" : "/api/analyze";
+    const res = await fetch(endpoint, { method: "POST", body: formData });
     if (!res.ok) throw new Error(await res.text());
     const data = await res.json();
-    selectedFaceIndex = 0;
-    lastResult = data;
-    if (loadedImage) drawImageOnCanvas(loadedImage, data.faces);
-    renderAnalytics(data);
+    if (analysisType === "animal") {
+      if (loadedImage) drawImageOnCanvas(loadedImage, []);
+      renderAnimalAnalytics(data);
+    } else {
+      selectedFaceIndex = 0;
+      lastResult = data;
+      if (loadedImage) drawImageOnCanvas(loadedImage, data.faces);
+      renderAnalytics(data);
+    }
   } catch (err) {
     el.dominantLabel.textContent = "Analysis Failed";
     el.dominantConfidence.textContent = err.message;
@@ -247,6 +281,32 @@ function renderAnalytics(data) {
       renderAnalytics(lastResult);
     });
   });
+}
+
+function renderAnimalAnalytics(data) {
+  el.facesCount.textContent = data.is_human ? "Human" : "Not Human";
+  el.inferenceTime.textContent = `${data.inference_ms} ms`;
+  el.dominantEmoji.textContent = data.is_human ? "🧑" : "🐾";
+  el.dominantLabel.textContent = data.top_prediction || "Unknown";
+  el.dominantConfidence.textContent = `Confidence: ${(data.confidence ?? 0).toFixed(1)}%`;
+  el.activeFaceBadge.textContent = data.is_human ? "Human Detected" : "Animal Match";
+
+  const preds = data.predictions || [];
+  el.emotionBars.innerHTML = preds
+    .map(
+      (p) => `
+      <div class="bar-row">
+        <span title="${p.label}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${p.label}</span>
+        <div class="bar-track">
+          <div class="bar-fill" style="background:#6366f1; width:${Math.min(100, Math.max(0, p.confidence))}%"></div>
+        </div>
+        <span class="bar-pct">${p.confidence.toFixed(1)}%</span>
+      </div>
+    `
+    )
+    .join("");
+
+  el.facesList.innerHTML = `<p class="empty-note">Identified via MobileNetV2 ONNX.</p>`;
 }
 
 function updateBar(name, pct) {
@@ -318,17 +378,22 @@ async function processCameraLoop() {
           try {
             const formData = new FormData();
             formData.append("file", blob, "frame.jpg");
-            const res = await fetch("/api/analyze", { method: "POST", body: formData });
+            const endpoint = analysisType === "animal" ? "/api/analyze-animal" : "/api/analyze";
+            const res = await fetch(endpoint, { method: "POST", body: formData });
             if (res.ok && cameraLoopActive) {
               const data = await res.json();
-              lastResult = data;
-              selectedFaceIndex = 0;
               el.cameraOverlay.width = vw;
               el.cameraOverlay.height = vh;
               const octx = el.cameraOverlay.getContext("2d");
               octx.clearRect(0, 0, vw, vh);
-              drawFaceBoxes(octx, data.faces);
-              renderAnalytics(data);
+              if (analysisType === "animal") {
+                renderAnimalAnalytics(data);
+              } else {
+                lastResult = data;
+                selectedFaceIndex = 0;
+                drawFaceBoxes(octx, data.faces);
+                renderAnalytics(data);
+              }
             }
           } catch {
             // Ignore transient frame errors

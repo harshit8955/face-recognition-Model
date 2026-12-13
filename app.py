@@ -34,6 +34,18 @@ MODEL_URL = (
 )
 MODEL_CACHE_PATH = Path(tempfile.gettempdir()) / MODEL_NAME
 
+ANIMAL_MODEL_NAME = "mobilenetv2-12.onnx"
+ANIMAL_MODEL_URL = (
+    "https://github.com/onnx/models/raw/main/validated/vision/"
+    "classification/mobilenet/model/mobilenetv2-12.onnx"
+)
+ANIMAL_MODEL_CACHE_PATH = Path(tempfile.gettempdir()) / ANIMAL_MODEL_NAME
+
+IMAGENET_LABELS_URL = (
+    "https://raw.githubusercontent.com/pytorch/hub/master/imagenet_classes.txt"
+)
+IMAGENET_LABELS_CACHE_PATH = Path(tempfile.gettempdir()) / "imagenet_classes.txt"
+
 EMOTION_LABELS = [
     "Happy",
     "Sad",
@@ -173,9 +185,147 @@ class EmotionEngine:
 engine = EmotionEngine()
 
 
+ANIMAL_GROUPS: list[tuple[str, tuple[str, ...]]] = [
+    ("Dog", ("dog", "terrier", "retriever", "spaniel", "poodle", "hound", "shepherd", "bulldog", "beagle", "husky", "pug", "chihuahua", "collie", "corgi", "dachshund", "doberman", "boxer", "rottweiler", "dalmatian", "pomeranian", "malamute", "samoyed", "shih-tzu", "pekinese", "mastiff", "great_dane", "setter", "pointer", "schnauzer", "pinscher", "whippet", "greyhound", "borzoi", "akita", "chow", "keeshond", "papillon", "basenji", "leonberg", "newfoundland", "bernese", "appenzeller", "entlebucher", "groenendael", "malinois", "briard", "kelpie", "komondor", "kuvasz", "schipperke", "clumber", "vizsla", "weimaraner", "bloodhound", "bluetick", "coonhound", "redbone", "saluki", "afghan", "basset", "ibizan", "norwegian_elkhound", "otterhound", "rhodesian_ridgeback")),
+    ("Cat", ("cat", "tabby", "tiger_cat", "persian_cat", "siamese_cat", "egyptian_cat", "lynx", "cougar", "puma")),
+    ("Lion", ("lion",)),
+    ("Tiger", ("tiger",)),
+    ("Leopard", ("leopard", "jaguar", "cheetah")),
+    ("Bear", ("bear", "polar_bear", "grizzly", "sloth_bear")),
+    ("Wolf", ("wolf", "coyote", "dingo", "dhole", "hyena")),
+    ("Fox", ("fox", "kit_fox", "red_fox", "arctic_fox", "grey_fox")),
+    ("Horse", ("horse", "sorrel", "zebra", "mustang", "pony")),
+    ("Cow", ("cow", "ox", "bull", "bison", "water_buffalo", "yak")),
+    ("Sheep", ("sheep", "ram", "bighorn", "lamb")),
+    ("Goat", ("goat", "ibex")),
+    ("Pig", ("pig", "hog", "boar", "warthog")),
+    ("Elephant", ("elephant", "tusker")),
+    ("Monkey", ("monkey", "ape", "baboon", "chimpanzee", "gorilla", "orangutan", "gibbon", "macaque", "marmoset", "capuchin", "howler", "langur", "colobus", "proboscis", "squirrel_monkey", "spider_monkey", "titi", "patas", "guenon")),
+    ("Rabbit", ("rabbit", "hare", "cottontail", "angora")),
+    ("Deer", ("deer", "gazelle", "impala", "hartebeest", "elk", "moose")),
+    ("Bird", ("bird", "eagle", "hawk", "owl", "falcon", "parrot", "macaw", "cockatoo", "lorikeet", "parakeet", "sparrow", "robin", "jay", "magpie", "crow", "raven", "swan", "goose", "duck", "pelican", "flamingo", "stork", "heron", "crane", "penguin", "ostrich", "peacock", "hen", "cock", "rooster", "chicken", "turkey", "pigeon", "dove", "woodpecker", "kingfisher", "hummingbird", "toucan", "vulture", "kite", "albatross", "seagull", "gull")),
+    ("Fish", ("fish", "goldfish", "shark", "ray", "sturgeon", "salmon", "trout", "eel", "puffer", "lionfish", "anemone_fish", "gar", "tench", "barracouta", "coho")),
+    ("Turtle", ("turtle", "tortoise", "terrapin", "loggerhead", "leatherback")),
+    ("Frog", ("frog", "toad", "bullfrog", "tree_frog")),
+    ("Snake", ("snake", "cobra", "python", "boa", "viper", "rattlesnake", "mamba", "adder", "garter_snake", "water_snake", "green_snake", "king_snake", "sea_snake")),
+    ("Lizard", ("lizard", "iguana", "chameleon", "gecko", "komodo", "monitor", "alligator", "crocodile")),
+    ("Insect", ("butterfly", "monarch", "bee", "ant", "beetle", "ladybug", "dragonfly", "grasshopper", "cricket", "mantis", "cockroach", "fly", "mosquito", "moth", "cicada", "weevil")),
+    ("Spider", ("spider", "tarantula", "black_widow")),
+    ("Squirrel", ("squirrel", "marmot", "beaver", "hamster", "guinea_pig", "mouse", "rat", "hedgehog", "porcupine")),
+    ("Giraffe", ("giraffe",)),
+    ("Kangaroo", ("kangaroo", "wallaby", "koala", "wombat")),
+    ("Panda", ("panda", "giant_panda", "lesser_panda")),
+    ("Camel", ("camel", "llama")),
+    ("Hippopotamus", ("hippopotamus",)),
+    ("Rhinoceros", ("rhinoceros",)),
+    ("Whale", ("whale", "dolphin", "porpoise", "killer_whale", "orca")),
+]
+
+
+def _normalize_animal_label(raw_label: str) -> str | None:
+    low = raw_label.strip().lower().replace(" ", "_")
+    for normal_name, keywords in ANIMAL_GROUPS:
+        for kw in keywords:
+            if kw in low:
+                return normal_name
+    return None
+
+
+class AnimalEngine:
+    """Encapsulates animal / object identity classification using MobileNetV2 ONNX."""
+
+    def __init__(self) -> None:
+        self.session: ort.InferenceSession | None = None
+        self.input_name: str = ""
+        self.labels: list[str] = []
+        self.ready = False
+
+    def load(self) -> None:
+        if not ANIMAL_MODEL_CACHE_PATH.exists():
+            logger.info("Downloading %s to %s...", ANIMAL_MODEL_NAME, ANIMAL_MODEL_CACHE_PATH)
+            urllib.request.urlretrieve(ANIMAL_MODEL_URL, ANIMAL_MODEL_CACHE_PATH)
+
+        if not IMAGENET_LABELS_CACHE_PATH.exists():
+            logger.info("Downloading ImageNet labels...")
+            urllib.request.urlretrieve(IMAGENET_LABELS_URL, IMAGENET_LABELS_CACHE_PATH)
+
+        self.labels = [
+            line.strip()
+            for line in IMAGENET_LABELS_CACHE_PATH.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        self.session = ort.InferenceSession(
+            str(ANIMAL_MODEL_CACHE_PATH),
+            providers=["CPUExecutionProvider"],
+        )
+        self.input_name = self.session.get_inputs()[0].name
+        self.ready = True
+        logger.info("AnimalEngine loaded (%d classes).", len(self.labels))
+
+    def predict(self, pil_image: Image.Image, top_k: int = 5) -> dict[str, Any]:
+        if not self.ready or self.session is None:
+            raise RuntimeError("Animal model is not loaded.")
+
+        start = time.perf_counter()
+        pil_rgb = ImageOps.exif_transpose(pil_image).convert("RGB")
+        rgb_np = np.array(pil_rgb)
+
+        # First check if a human face is detected
+        human_faces = engine.detect_faces(rgb_np)
+        is_human = len(human_faces) > 0
+
+        img = pil_rgb.resize((224, 224), Image.Resampling.BILINEAR)
+        arr = np.asarray(img, dtype=np.float32) / 255.0
+        mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+        std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+        arr = (arr - mean) / std
+        nchw = np.transpose(arr, (2, 0, 1))[np.newaxis, ...]
+
+        outputs = self.session.run(None, {self.input_name: nchw})
+        probs = _softmax(outputs[0][0])
+
+        grouped_scores: dict[str, float] = {}
+        for idx, prob in enumerate(probs):
+            if idx < len(self.labels):
+                normal_name = _normalize_animal_label(self.labels[idx])
+                if normal_name:
+                    grouped_scores[normal_name] = grouped_scores.get(normal_name, 0.0) + float(prob)
+
+        sorted_animals = sorted(grouped_scores.items(), key=lambda x: x[1], reverse=True)[:top_k]
+        predictions = [
+            {"label": name, "confidence": round(score * 100.0, 2)}
+            for name, score in sorted_animals
+            if score * 100.0 >= 0.5
+        ]
+
+        if is_human:
+            top_prediction = "Human"
+            confidence = 95.0
+            predictions = [{"label": "Human", "confidence": 95.0}] + predictions[: top_k - 1]
+        elif predictions:
+            top_prediction = predictions[0]["label"]
+            confidence = predictions[0]["confidence"]
+        else:
+            top_prediction = "Not an Animal / Unknown"
+            confidence = 0.0
+
+        elapsed_ms = round((time.perf_counter() - start) * 1000, 1)
+        return {
+            "is_human": is_human,
+            "top_prediction": top_prediction,
+            "confidence": confidence,
+            "predictions": predictions,
+            "inference_ms": elapsed_ms,
+        }
+
+
+animal_engine = AnimalEngine()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     engine.load()
+    animal_engine.load()
     yield
 
 
@@ -205,8 +355,9 @@ async def serve_index() -> FileResponse:
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
     return {
-        "status": "ok" if engine.ready else "loading",
+        "status": "ok" if (engine.ready and animal_engine.ready) else "loading",
         "model": MODEL_NAME,
+        "animal_model": ANIMAL_MODEL_NAME,
         "device": engine.device,
         "emotions": EMOTION_LABELS,
     }
@@ -227,3 +378,20 @@ async def analyze(file: UploadFile = File(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
 
     return engine.analyze_image(pil_image)
+
+
+@app.post("/api/analyze-animal")
+async def analyze_animal(file: UploadFile = File(...)) -> dict[str, Any]:
+    if not animal_engine.ready:
+        animal_engine.load()
+
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Empty file uploaded.")
+
+    try:
+        pil_image = Image.open(io.BytesIO(content))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid image file: {exc}") from exc
+
+    return animal_engine.predict(pil_image)
